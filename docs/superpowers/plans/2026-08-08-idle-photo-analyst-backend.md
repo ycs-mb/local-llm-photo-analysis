@@ -72,7 +72,9 @@ tests/
 - [ ] **Step 1: Initialize the project with uv**
 
 Run: `uv init --package --name analyzer .`
-Then: `uv add pillow requests` and `uv add --dev pytest`
+Then: `uv add pillow requests numpy scipy` and `uv add --dev pytest`
+(numpy/scipy are used directly by `cv_metrics.py` and `skip_detection.py`
+in Task 4/5 — added explicitly here rather than arriving transitively)
 
 - [ ] **Step 2: Generate a tiny test fixture image**
 
@@ -130,6 +132,9 @@ NOISE_BUCKETS = [40, 25, 15, 8]              # stddev in flat regions; higher->l
 SCREENSHOT_KNOWN_RESOLUTIONS = {
     (2560, 1600), (1920, 1080), (1440, 900), (1512, 982), (3024, 1964),
 }
+
+DUPLICATE_HAMMING_THRESHOLD = 4   # perceptual-hash bits that may differ and still count as a duplicate
+UNUSABLE_CLIP_PCT = 0.5            # >50% of frame blown out = hard floor, distinct from the softer low_quality flag
 
 DOCUMENT_KEYWORDS = {"receipt", "document", "invoice", "text", "screenshot", "scanned page"}
 
@@ -313,6 +318,15 @@ def test_analyze_returns_full_metrics_dict(tmp_path):
         "sharpness_score", "exposure_score", "noise_score",
         "low_resolution", "overexposed",
     }
+
+def test_is_unusable_true_for_near_uniform_blur():
+    assert cv_metrics.is_unusable({"sharpness_score": 1, "clipped_high_pct": 0, "clipped_low_pct": 0}) is True
+
+def test_is_unusable_true_for_blown_highlights():
+    assert cv_metrics.is_unusable({"sharpness_score": 4, "clipped_high_pct": 0.6, "clipped_low_pct": 0}) is True
+
+def test_is_unusable_false_for_normal_photo():
+    assert cv_metrics.is_unusable({"sharpness_score": 4, "clipped_high_pct": 0.01, "clipped_low_pct": 0}) is False
 ```
 
 - [ ] **Step 2: Run to verify failure**
@@ -383,6 +397,18 @@ def is_low_resolution(size: tuple[int, int]) -> bool:
     megapixels = (size[0] * size[1]) / 1_000_000
     return long_edge < 1920 or megapixels < 2
 
+def is_unusable(metrics: dict) -> bool:
+    """Hard floor (spec: 'near-uniform blur, fully blown highlights') —
+    distinct from Stage 3's softer low_quality flag, which is about
+    photos worth showing but scoring poorly. This is 'don't even bother
+    calling a model on this.'"""
+    from analyzer.config import UNUSABLE_CLIP_PCT
+    return (
+        metrics.get("sharpness_score", 5) <= 1
+        or metrics.get("clipped_high_pct", 0) > UNUSABLE_CLIP_PCT
+        or metrics.get("clipped_low_pct", 0) > UNUSABLE_CLIP_PCT
+    )
+
 def analyze(path: Path) -> dict:
     img = Image.open(path)
     exp = exposure_metrics(img)
@@ -451,6 +477,16 @@ def test_perceptual_hash_differs_for_different_images(tmp_path):
     h1 = skip_detection.perceptual_hash(p1)
     h2 = skip_detection.perceptual_hash(p2)
     assert skip_detection.hamming_distance(h1, h2) > 10
+
+def test_hash_str_roundtrip_preserves_hamming_distance():
+    from PIL import Image as I
+    import tempfile, os
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "a.jpg"
+        I.new("RGB", (400, 300), (10, 20, 30)).save(p)
+        h = skip_detection.perceptual_hash(p)
+        s = skip_detection.hash_to_str(h)
+        assert skip_detection.hamming_distance(h, skip_detection.hash_from_str(s)) == 0
 ```
 
 - [ ] **Step 2: Run to verify failure**
@@ -482,17 +518,26 @@ def perceptual_hash(path: Path, hash_size: int = 8) -> np.ndarray:
 
 def hamming_distance(h1: np.ndarray, h2: np.ndarray) -> int:
     return int(np.count_nonzero(h1 != h2))
+
+def hash_to_str(h: np.ndarray) -> str:
+    """Serializes a hash for storage in cv_metrics JSON — SQLite has no
+    array type, and this is simple enough not to need bit-packing."""
+    return "".join("1" if b else "0" for b in h)
+
+def hash_from_str(s: str) -> np.ndarray:
+    return np.array([c == "1" for c in s])
 ```
 
 Cross-photo duplicate detection (comparing a new photo's hash against
-every already-hashed photo in the ledger) is wired in Task 9's CLI, not
-here — this module is intentionally just the hash primitive plus the
-screenshot check, kept independently testable.
+every already-hashed photo in the ledger) is wired in **Task 11's CLI**,
+not here — this module is intentionally just the hash primitive plus the
+screenshot check and its string serialization, kept independently
+testable.
 
 - [ ] **Step 4: Run to verify pass**
 
 Run: `uv run pytest tests/test_skip_detection.py -v`
-Expected: 4 passed
+Expected: 5 passed
 
 - [ ] **Step 5: Commit**
 
@@ -717,6 +762,12 @@ def test_triage_handles_unmatched_category_gracefully(mock_call):
     mock_call.return_value = {"caption": "an abstract pattern", "tags": ["xyzzy"]}
     result = moondream_stage.triage("/photos/c.jpg")
     assert result["category"] is None
+
+@patch("analyzer.moondream_stage.requests.post")
+def test_unload_sends_keep_alive_zero(mock_post):
+    moondream_stage.unload()
+    _, kwargs = mock_post.call_args
+    assert kwargs["json"]["keep_alive"] == 0
 ```
 
 - [ ] **Step 2: Run to verify failure**
@@ -771,12 +822,22 @@ def triage(path: str) -> dict:
         "category": None if is_document else match_category_from_tags(tags),
         "is_skippable": "document" if is_document else None,
     }
+
+def unload():
+    """Force-unloads moondream immediately (keep_alive=0, no prompt).
+    Must be called after Stage 1 finishes and before Stage 2 starts
+    loading qwen3-vl — two resident vision models do not fit in 8GB
+    (spec hardware finding #2). Called from cli.py, not automatically
+    from triage(), since triage() runs once per photo and unloading
+    between every single photo would defeat the point of batching."""
+    requests.post(f"{OLLAMA_HOST}/api/generate",
+                  json={"model": MOONDREAM_MODEL, "keep_alive": 0}, timeout=30)
 ```
 
 - [ ] **Step 4: Run to verify pass**
 
 Run: `uv run pytest tests/test_moondream_stage.py -v`
-Expected: 3 passed
+Expected: 4 passed
 
 - [ ] **Step 5: Commit**
 
@@ -802,10 +863,17 @@ import time
 from unittest.mock import patch
 from analyzer import qwen_stage
 
+# NOTE: critique() calls _downscale(path), which does Image.open(path),
+# BEFORE it ever reaches _post_generate. Every test here must pass a real
+# image file — the checked-in tests/fixtures/tiny.jpg from Task 1 — or
+# _downscale raises FileNotFoundError inside the thread/call before the
+# mocked function is ever exercised, silently no-opping the test.
+FIXTURE = "tests/fixtures/tiny.jpg"
+
 @patch("analyzer.qwen_stage._post_generate")
 def test_critique_pins_num_ctx(mock_post):
     mock_post.return_value = {"response": '{"composition":4,"framing":4,"lighting":3,"subject_interest":4,"notes":"ok"}'}
-    qwen_stage.critique("/photos/a.jpg", exif={})
+    qwen_stage.critique(FIXTURE, exif={})
     _, kwargs = mock_post.call_args
     assert kwargs["json"]["options"]["num_ctx"] == 4096
 
@@ -821,8 +889,8 @@ def test_only_one_call_in_flight_at_a_time():
         return {"response": '{"composition":3,"framing":3,"lighting":3,"subject_interest":3,"notes":"x"}'}
 
     with patch("analyzer.qwen_stage._post_generate", side_effect=fake_post):
-        threads = [threading.Thread(target=qwen_stage.critique, args=(f"/p{i}.jpg",), kwargs={"exif": {}})
-                   for i in range(3)]
+        threads = [threading.Thread(target=qwen_stage.critique, args=(FIXTURE,), kwargs={"exif": {}})
+                   for _ in range(3)]
         for t in threads:
             t.start()
         for t in threads:
@@ -833,11 +901,17 @@ def test_only_one_call_in_flight_at_a_time():
 @patch("analyzer.qwen_stage._post_generate")
 def test_critique_injects_exif_into_prompt(mock_post):
     mock_post.return_value = {"response": '{"composition":4,"framing":4,"lighting":4,"subject_interest":4,"notes":"n"}'}
-    qwen_stage.critique("/photos/a.jpg", exif={"iso": 400, "aperture": "f/1.8"})
+    qwen_stage.critique(FIXTURE, exif={"iso": 400, "aperture": "f/1.8"})
     args, kwargs = mock_post.call_args
     assert "400" in kwargs["json"]["prompt"]
     assert "f/1.8" in kwargs["json"]["prompt"]
 ```
+
+If the concurrency test above ever passes trivially (e.g. `order` stays
+`[]` and the assertion still somehow reports green), stop and treat that
+as a bug in the test harness, not a passing result — re-verify by adding
+a temporary `assert order != []` first, per the note above about silent
+thread failures.
 
 - [ ] **Step 2: Run to verify failure**
 
@@ -1067,7 +1141,7 @@ import hashlib
 import json
 from pathlib import Path
 from PIL import Image, ExifTags
-from analyzer import db, cv_metrics, skip_detection, moondream_stage, qwen_stage, aggregator, idle_gate
+from analyzer import db, cv_metrics, skip_detection, moondream_stage, qwen_stage, aggregator, idle_gate, config
 from analyzer.config import DB_PATH
 
 def _file_hash(path: Path) -> str:
@@ -1116,14 +1190,46 @@ def _stage_counts(conn, status_column: str) -> tuple[int, int]:
     done = conn.execute(f"SELECT COUNT(*) FROM photos WHERE {status_column} = 'done'").fetchone()[0]
     return done, total
 
+def _find_duplicate(conn, phash_str: str) -> str | None:
+    """Compares against already-processed, non-skipped photos only —
+    duplicates chain to the original, not to each other."""
+    from analyzer.config import DUPLICATE_HAMMING_THRESHOLD
+    candidate = skip_detection.hash_from_str(phash_str)
+    rows = conn.execute(
+        "SELECT path, cv_metrics FROM photos WHERE cv_status='done' AND is_skippable IS NULL"
+    ).fetchall()
+    for r in rows:
+        existing_hash = json.loads(r["cv_metrics"] or "{}").get("phash")
+        if not existing_hash:
+            continue
+        dist = skip_detection.hamming_distance(candidate, skip_detection.hash_from_str(existing_hash))
+        if dist <= DUPLICATE_HAMMING_THRESHOLD:
+            return r["path"]
+    return None
+
 def run_stage0(conn):
     for row in db.pending_for_stage(conn, "cv_status"):
         path = Path(row["path"])
-        exif = _read_exif(path)
-        metrics = cv_metrics.analyze(path)
-        is_skip = None
-        if skip_detection.is_screenshot(path, exif.get("camera_model")):
-            is_skip = "screenshot"
+        try:
+            exif = _read_exif(path)
+            metrics = cv_metrics.analyze(path)
+            metrics["phash"] = skip_detection.hash_to_str(skip_detection.perceptual_hash(path))
+
+            is_skip = None
+            if skip_detection.is_screenshot(path, exif.get("camera_model")):
+                is_skip = "screenshot"
+            else:
+                dup_path = _find_duplicate(conn, metrics["phash"])
+                if dup_path:
+                    is_skip = f"duplicate_of:{dup_path}"
+                elif cv_metrics.is_unusable(metrics):
+                    is_skip = "unusable"
+        except Exception as e:
+            db.update_stage(conn, row["path"], "cv_status", "failed")
+            _log_activity(conn, row["path"], f"stage0 failed: {e}")
+            print(f"[stage0] {row['path']} FAILED: {e}")
+            continue
+
         db.update_stage(conn, row["path"], "cv_status", "done",
                          cv_metrics=json.dumps(metrics),
                          exif=json.dumps(exif),
@@ -1135,7 +1241,13 @@ def run_stage0(conn):
 
 def run_stage1(conn):
     for row in db.pending_for_stage(conn, "triage_status"):
-        result = moondream_stage.triage(row["path"])
+        try:
+            result = moondream_stage.triage(row["path"])
+        except Exception as e:
+            db.update_stage(conn, row["path"], "triage_status", "failed")
+            _log_activity(conn, row["path"], f"stage1 failed: {e}")
+            print(f"[stage1] {row['path']} FAILED: {e}")
+            continue
         db.update_stage(conn, row["path"], "triage_status", "done",
                          moondream_caption=result["caption"],
                          moondream_tags=json.dumps(result["tags"]),
@@ -1149,8 +1261,14 @@ def run_stage1(conn):
 
 def run_stage2(conn):
     for row in db.pending_for_stage(conn, "deep_status"):
-        exif = json.loads(row["exif"] or "{}")
-        scores = qwen_stage.critique(row["path"], exif=exif)
+        try:
+            exif = json.loads(row["exif"] or "{}")
+            scores = qwen_stage.critique(row["path"], exif=exif)
+        except Exception as e:
+            db.update_stage(conn, row["path"], "deep_status", "failed")
+            _log_activity(conn, row["path"], f"stage2 failed: {e}")
+            print(f"[stage2] {row['path']} FAILED: {e}")
+            continue
         db.update_stage(conn, row["path"], "deep_status", "done",
                          aesthetic_scores=json.dumps(scores))
         done, total = _stage_counts(conn, "deep_status")
@@ -1186,9 +1304,27 @@ def run_now(folder: str):
     scan_folder(Path(folder), conn)
     run_stage0(conn)
     run_stage1(conn)
+    moondream_stage.unload()
+    _verify_unloaded(config.MOONDREAM_MODEL)
     run_stage2(conn)
     run_stage3(conn)
     _update_pipeline_status(conn, state="waiting")
+
+def _verify_unloaded(model: str, timeout_s: int = 15) -> bool:
+    """Polls `ollama ps` after moondream_stage.unload() — spec Architecture
+    requires verifying the unload before Stage 2 loads qwen3-vl, not just
+    firing the unload request and hoping."""
+    import subprocess
+    import time
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        out = subprocess.run(["ollama", "ps"], capture_output=True, text=True).stdout
+        if model.split(":")[0] not in out:
+            return True
+        time.sleep(1)
+    print(f"[warn] {model} still shows in `ollama ps` after {timeout_s}s — "
+          f"proceeding to Stage 2 anyway, watch for swap-thrashing (hardware finding #2)")
+    return False
 
 def main():
     parser = argparse.ArgumentParser()
@@ -1206,6 +1342,15 @@ def main():
 if __name__ == "__main__":
     main()
 ```
+
+Per-photo failures set the stage's status column to `failed` (a fourth
+value beyond `schema.sql`'s documented `pending | done | skipped` — no
+schema change needed, it's a plain TEXT column) and log the error to
+`activity_log` rather than crashing the batch. `pending_for_stage` only
+selects `'pending'` rows, so a `failed` photo is not retried on the next
+run — a deliberate simplification (ponytail: no retry/backoff system for
+v1) rather than an oversight; add retry logic later if failures turn out
+to be transient often enough to matter.
 
 - [ ] **Step 2: Wire the entry point**
 
@@ -1326,5 +1471,13 @@ git commit -m "feat: add --watch mode and launchd plist for idle-gated schedulin
   respond to you actually walking away from the machine
 - The qwen3-vl concurrency test (Task 9) passes and the manual live-call
   check completed in well under a minute, not multiple minutes
+- All four `is_skippable` states are actually reachable: run `--now`
+  against a folder containing a screenshot, a duplicate pair, an
+  extremely blurry/blown-out shot, and a photo of a receipt — confirm
+  each lands on `screenshot` / `duplicate_of:...` / `unusable` / `document`
+  respectively, not just that the detector functions pass in isolation
+- After Stage 1 completes during a `--now` run, `ollama ps` briefly shows
+  moondream gone before Stage 2's qwen3-vl entry appears — confirms the
+  unload/verify step is actually being honored, not just present in code
 - `schema.sql` was not modified — if it needed to change, the frontend
   plan/agent needs to know before proceeding

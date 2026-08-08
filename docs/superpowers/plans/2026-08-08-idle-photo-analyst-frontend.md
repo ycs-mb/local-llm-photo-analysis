@@ -76,15 +76,23 @@ Run: `uv add --dev pytest httpx` (httpx is FastAPI's TestClient transport)
 import os
 from pathlib import Path
 
-DB_PATH = Path(os.environ.get("ANALYZER_DB_PATH", "analyzer.db"))
-PHOTO_LIBRARY_ROOT = Path(os.environ.get("PHOTO_LIBRARY_ROOT", "/tmp/test_photos")).resolve()
+# Functions, not module-level constants: read fresh on every call rather
+# than frozen at import time. This matters for tests (monkeypatch.setenv
+# must actually take effect on the next call, not just the next process
+# start) and means the app never needs a restart-on-env-change pattern.
+def db_path() -> Path:
+    return Path(os.environ.get("ANALYZER_DB_PATH", "analyzer.db"))
+
+def photo_library_root() -> Path:
+    return Path(os.environ.get("PHOTO_LIBRARY_ROOT", "/tmp/test_photos")).resolve()
+
 HOST = os.environ.get("WEBAPP_HOST", "127.0.0.1")   # localhost only — this serves your
 PORT = int(os.environ.get("WEBAPP_PORT", "8420"))    # private photo library over HTTP
 ```
 
 - [ ] **Step 3: Verify imports resolve**
 
-Run: `uv run python -c "from webapp import config; print(config.DB_PATH)"`
+Run: `uv run python -c "from webapp import config; print(config.db_path())"`
 Expected: prints `analyzer.db`
 
 - [ ] **Step 4: Commit**
@@ -241,6 +249,10 @@ def test_get_stats_excludes_skipped_from_average(conn):
     assert stats["total_photos"] == 7          # includes the 2 skipped rows
     assert stats["keepers"] == 2                 # overall_score >= 4: landscape (4.5), uncategorized_food (4.0)
     assert stats["flagged"] == 4                 # non-empty flags array, portrait/blurry/noisy/uncategorized
+    # 5 scored rows: 4.5+2.0+3.0+3.5+4.0 = 17.0 / 5 = 3.4 — this is the
+    # assertion that actually gates skip-exclusion; without it a bug that
+    # counted skipped rows as 0 (~2.43) would slip through green tests.
+    assert stats["average_score"] == 3.4
 
 def test_get_gallery_photos_excludes_skipped_rows(conn):
     photos = queries.get_gallery_photos(conn)
@@ -301,7 +313,10 @@ def get_stats(conn: sqlite3.Connection) -> dict:
 
 def get_gallery_photos(conn: sqlite3.Connection, category: str | None = None,
                         flagged_only: bool = False, sort_by: str = "score") -> list[dict]:
-    query = "SELECT path, overall_score, category, flags FROM photos WHERE is_skippable IS NULL"
+    # exif is fetched too, purely so the client-side "sort by date" branch
+    # (gallery.js) has a real capture_datetime to sort on instead of
+    # falling back to filename order.
+    query = "SELECT path, overall_score, category, flags, exif FROM photos WHERE is_skippable IS NULL"
     params = []
     if category:
         query += " AND category = ?"
@@ -312,12 +327,15 @@ def get_gallery_photos(conn: sqlite3.Connection, category: str | None = None,
     rows = conn.execute(query, params).fetchall()
     return [
         {"path": r["path"], "overall_score": r["overall_score"],
-         "category": r["category"], "flags": json.loads(r["flags"] or "[]")}
+         "category": r["category"], "flags": json.loads(r["flags"] or "[]"),
+         "capture_datetime": json.loads(r["exif"] or "{}").get("capture_datetime")}
         for r in rows
     ]
 
-def get_photo_detail(conn: sqlite3.Connection, path: str) -> dict:
+def get_photo_detail(conn: sqlite3.Connection, path: str) -> dict | None:
     row = conn.execute("SELECT * FROM photos WHERE path = ?", (path,)).fetchone()
+    if row is None:
+        return None
     return {
         "path": row["path"],
         "overall_score": row["overall_score"],
@@ -403,6 +421,17 @@ body { margin: 0; background: var(--bg); color: var(--text-primary);
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 16px; }
 .mono { font-family: 'Geist Mono', 'JetBrains Mono', monospace; }
 *:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Status dot pulse — "Idle & running" state only, per design handoff. */
+@keyframes idle-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+.status-dot.running { animation: idle-pulse 2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .status-dot.running { animation: none; }
+}
+
+.progress-track { height: 8px; background: var(--bg); border: 1px solid var(--border);
+                   border-radius: var(--radius-pill); overflow: hidden; }
+.progress-fill { height: 100%; background: var(--accent); transition: width 300ms ease-out; }
 ```
 
 - [ ] **Step 3: Base template with sidebar shell**
@@ -414,6 +443,8 @@ body { margin: 0; background: var(--bg); color: var(--text-primary);
 <head>
   <meta charset="utf-8">
   <title>Idle Photo Analyst</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -494,7 +525,7 @@ Expected: FAIL — module not found
 ```python
 # webapp/app.py
 import sqlite3
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -505,16 +536,22 @@ app.mount("/static", StaticFiles(directory="webapp/static"), name="static")
 templates = Jinja2Templates(directory="webapp/templates")
 
 def get_conn() -> sqlite3.Connection:
-    conn = sqlite3.connect(config.DB_PATH)
+    conn = sqlite3.connect(config.db_path())
     conn.row_factory = sqlite3.Row
     return conn
 
+# IMPORTANT: `request` must be typed as `Request` on every HTML route.
+# An untyped parameter (`def dashboard(request):`) makes FastAPI treat it
+# as a REQUIRED QUERY PARAMETER named "request" — every one of these
+# routes then 422s instead of rendering. Verified empirically; this is
+# not a style preference.
+
 @app.get("/", response_class=HTMLResponse)
-def root(request):
+def root(request: Request):
     return dashboard(request)
 
 @app.get("/dashboard", response_class=HTMLResponse)
-def dashboard(request):
+def dashboard(request: Request):
     conn = get_conn()
     return templates.TemplateResponse("dashboard.html", {
         "request": request, "active": "dashboard",
@@ -539,19 +576,24 @@ def api_activity():
 {% extends "base.html" %}
 {% block content %}
 <div style="display:flex;flex-direction:column;gap:20px">
-  <div class="card" style="display:flex;justify-content:space-between;align-items:center">
+  {% set dot_color = {'idle_running': 'var(--accent)', 'paused': 'var(--warning)', 'waiting': 'var(--text-muted)'} %}
+  {% set state_label = {'idle_running': 'Idle & running', 'paused': 'Paused (user active)', 'waiting': 'Waiting for idle'} %}
+  <div class="card" id="status-banner" style="display:flex;justify-content:space-between;align-items:center">
     <div style="display:flex;align-items:center;gap:10px">
-      {% set dot = {'idle_running': '#4FD1C5', 'paused': '#F5A623', 'waiting': '#656B76'} %}
-      <span style="width:8px;height:8px;border-radius:50%;background:{{ dot[progress.state] }}"></span>
-      <span>{{ {'idle_running': 'Idle & running', 'paused': 'Paused (user active)', 'waiting': 'Waiting for idle'}[progress.state] }}</span>
+      <span id="status-dot" class="status-dot {{ 'running' if progress.state == 'idle_running' else '' }}"
+            style="width:8px;height:8px;border-radius:50%;background:{{ dot_color[progress.state] }};display:inline-block"></span>
+      <span id="status-label">{{ state_label[progress.state] }}</span>
     </div>
     <span class="mono" style="color:var(--text-secondary)" title="{{ progress.folder }}">{{ progress.folder }}</span>
   </div>
 
   <div class="card">
-    <div style="display:flex;justify-content:space-between;font-size:13px;color:var(--text-secondary)">
-      <span>Stage 1: {{ progress.stage1_done }}/{{ progress.stage1_total }} · Stage 2: {{ progress.stage2_done }}/{{ progress.stage2_total }}</span>
+    <div style="display:flex;justify-content:space-between;font-size:13px;color:var(--text-secondary);margin-bottom:6px">
+      <span>Stage 1: <span id="stage1-count">{{ progress.stage1_done }}/{{ progress.stage1_total }}</span> ·
+            Stage 2: <span id="stage2-count">{{ progress.stage2_done }}/{{ progress.stage2_total }}</span></span>
     </div>
+    <div class="progress-track"><div id="stage1-fill" class="progress-fill" style="width:{{ (progress.stage1_done / progress.stage1_total * 100) if progress.stage1_total else 0 }}%"></div></div>
+    <div class="progress-track" style="margin-top:6px"><div id="stage2-fill" class="progress-fill" style="width:{{ (progress.stage2_done / progress.stage2_total * 100) if progress.stage2_total else 0 }}%"></div></div>
   </div>
 
   <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:16px">
@@ -579,12 +621,32 @@ def api_activity():
   </div>
 </div>
 <script>
-setInterval(async () => {
-  const r = await fetch('/api/progress');
-  const p = await r.json();
-  // Minimal live update — extend if the progress bar needs finer-grained animation.
-  console.log('progress', p);
-}, 5000);
+const STATE_LABEL = {idle_running: 'Idle & running', paused: 'Paused (user active)', waiting: 'Waiting for idle'};
+const DOT_COLOR = {idle_running: 'var(--accent)', paused: 'var(--warning)', waiting: 'var(--text-muted)'};
+
+async function refreshProgress() {
+  const p = await (await fetch('/api/progress')).json();
+  document.getElementById('status-label').textContent = STATE_LABEL[p.state];
+  const dot = document.getElementById('status-dot');
+  dot.style.background = DOT_COLOR[p.state];
+  dot.classList.toggle('running', p.state === 'idle_running');
+  document.getElementById('stage1-count').textContent = `${p.stage1_done}/${p.stage1_total}`;
+  document.getElementById('stage2-count').textContent = `${p.stage2_done}/${p.stage2_total}`;
+  document.getElementById('stage1-fill').style.width = `${p.stage1_total ? p.stage1_done / p.stage1_total * 100 : 0}%`;
+  document.getElementById('stage2-fill').style.width = `${p.stage2_total ? p.stage2_done / p.stage2_total * 100 : 0}%`;
+}
+
+async function refreshActivity() {
+  const entries = await (await fetch('/api/activity')).json();
+  document.getElementById('activity-log').innerHTML = entries.map(e => `
+    <div class="mono" style="display:flex;gap:14px;font-size:12.5px;border-bottom:1px solid var(--border);padding:4px 0">
+      <span style="color:var(--text-muted)">${e.timestamp}</span>
+      <span>${e.path ?? ''}</span>
+      <span style="color:var(--text-secondary)">${e.message}</span>
+    </div>`).join('');
+}
+
+setInterval(() => { refreshProgress(); refreshActivity(); }, 5000);
 </script>
 {% endblock %}
 ```
@@ -637,6 +699,22 @@ def test_image_route_rejects_path_outside_library_root(client, monkeypatch, tmp_
     monkeypatch.setenv("PHOTO_LIBRARY_ROOT", str(tmp_path))
     resp = client.get("/image", params={"path": "/etc/passwd"})
     assert resp.status_code == 403
+
+def test_image_route_rejects_sibling_directory_sharing_prefix(client, monkeypatch, tmp_path):
+    """A naive str.startswith() guard would let this through — the sibling
+    directory's path string shares the root's prefix character-for-character."""
+    root = tmp_path / "photos"
+    root.mkdir()
+    evil = tmp_path / "photos_evil"
+    evil.mkdir()
+    (evil / "secret.txt").write_text("nope")
+    monkeypatch.setenv("PHOTO_LIBRARY_ROOT", str(root))
+    resp = client.get("/image", params={"path": str(evil / "secret.txt")})
+    assert resp.status_code == 403
+
+def test_photo_detail_404s_for_unknown_path(client):
+    resp = client.get("/photo", params={"path": "/no/such/photo.jpg"})
+    assert resp.status_code == 404
 ```
 
 - [ ] **Step 2: Run to verify failure**
@@ -654,7 +732,7 @@ from fastapi import HTTPException, Query
 from fastapi.responses import FileResponse
 
 @app.get("/gallery", response_class=HTMLResponse)
-def gallery(request, category: str | None = None, flagged_only: bool = False):
+def gallery(request: Request, category: str | None = None, flagged_only: bool = False):
     conn = get_conn()
     photos = queries.get_gallery_photos(conn, category=category, flagged_only=flagged_only)
     return templates.TemplateResponse("gallery.html", {
@@ -664,22 +742,25 @@ def gallery(request, category: str | None = None, flagged_only: bool = False):
     })
 
 @app.get("/photo", response_class=HTMLResponse)
-def photo_detail(request, path: str):
+def photo_detail(request: Request, path: str):
     conn = get_conn()
+    detail = queries.get_photo_detail(conn, path)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="No such photo")
     return templates.TemplateResponse("detail.html", {
-        "request": request, "active": "detail",
-        "photo": queries.get_photo_detail(conn, path),
+        "request": request, "active": "detail", "photo": detail,
     })
 
 @app.get("/image")
 def image(path: str = Query(...)):
     # Security boundary: this endpoint serves arbitrary local files over
-    # HTTP. Resolve symlinks and require the result stays inside the
-    # configured library root before ever opening it — otherwise a
-    # crafted `path` (e.g. `/etc/passwd`, `../../..`) reads anything on
-    # disk the server process can access.
+    # HTTP. A naive string-prefix check (`str(resolved).startswith(...)`)
+    # is NOT sufficient — a sibling directory sharing the prefix (root
+    # `/tmp/test_photos`, path resolving to `/tmp/test_photos_evil/x`)
+    # would pass it. Use path containment instead.
+    root = config.photo_library_root()
     resolved = Path(path).resolve()
-    if not str(resolved).startswith(str(config.PHOTO_LIBRARY_ROOT)):
+    if resolved != root and root not in resolved.parents:
         raise HTTPException(status_code=403, detail="Path outside photo library root")
     if not resolved.is_file():
         raise HTTPException(status_code=404)
@@ -724,7 +805,7 @@ function render() {
   );
   list.sort((a, b) => state.sortBy === 'score'
     ? (b.overall_score ?? 0) - (a.overall_score ?? 0)
-    : a.path.localeCompare(b.path));
+    : (b.capture_datetime ?? '').localeCompare(a.capture_datetime ?? ''));
 
   grid.innerHTML = list.map(p => `
     <a class="card" style="cursor:pointer;text-decoration:none;color:inherit" href="/photo?path=${encodeURIComponent(p.path)}">
@@ -752,7 +833,7 @@ render();
 - [ ] **Step 5: Run to verify pass**
 
 Run: `uv run pytest tests/test_app.py -v`
-Expected: 5 passed
+Expected: 7 passed
 
 - [ ] **Step 6: Manual visual check**
 
@@ -847,9 +928,22 @@ git commit -m "feat: add Photo Detail view with unified 1-5 score breakdown"
   boundary, not a formality, since the route serves arbitrary local files
   over HTTP
 - Visual comparison against `design_handoff_idle_photo_analyst/Idle Photo
-  Analyst.dc.html` for all three views: colors, spacing, and layout match
+  Analyst.dc.html` for all three views: colors, spacing, layout, the
+  status-dot pulse (and that it stops under `prefers-reduced-motion`),
+  and the progress-bar tracks all match
 - Gallery excludes the 2 skipped sample rows; Dashboard's Average Score
   and Keepers tiles are computed only over scored rows, matching the
-  spec's explicit skip-handling rules
+  spec's explicit skip-handling rules — the `average_score == 3.4`
+  assertion in Task 3 is what actually gates this, not just eyeballing it
+- Dashboard's activity log and progress bars visibly update on their own
+  within 5s of a change to the underlying tables (test by hand-editing a
+  row in `sample.db` and watching the page, no backend required)
+- The `/image` route's sibling-directory-prefix test (Task 6) passes —
+  this is the one that catches the naive-guard mistake, not just the
+  `/etc/passwd` test
 - `schema.sql` was not modified — if a column this plan needed turned out
   to be missing, that should have been raised, not worked around
+- **Known, deliberate gap:** flag-chip and nav icons use text glyphs
+  (☀ 〜 ⊡) rather than the handoff's inline SVG icon set (Heroicons/
+  Lucide equivalents) — visually close enough for v1, swap in real icons
+  as a follow-up polish pass if it bothers you in practice
