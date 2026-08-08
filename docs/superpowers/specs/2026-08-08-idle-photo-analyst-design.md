@@ -82,7 +82,10 @@ load/evict/reload thrashing (see hardware finding #2):
 ```
 Stage 0 — CV metrics (code, no model)
     sharpness (Laplacian variance) / exposure (histogram clipping) / noise
-    / resolution check
+    / resolution check — each also bucketed onto a 1-5 score
+    (sharpness_score, exposure_score, noise_score) via fixed thresholds,
+    so the frontend can render them on the same bar scale as the VLM's
+    1-5 aesthetic dimensions (see Data model, Frontend)
     + screenshot detection (dimensions match a known display resolution,
       no camera-model EXIF)              → sets is_skippable = screenshot
     + duplicate/near-duplicate detection (perceptual hash)
@@ -110,9 +113,10 @@ Stage 2 — qwen3-vl, batch — runs ONLY on rows where is_skippable is still
     null after Stage 0 and Stage 1
     Aesthetic critique prompt (composition, framing, lighting, subject
     interest — the user's AestheticAssessmentAgent prompt), with EXIF
-    (capture time, camera, ISO, aperture, focal length, GPS) injected into
-    the prompt text alongside the image. num_ctx=4096 pinned. Strictly
-    one call in flight at a time (hardware finding #2).
+    (capture time, camera, lens, ISO, aperture, shutter speed, focal
+    length, GPS) injected into the prompt text alongside the image.
+    num_ctx=4096 pinned. Strictly one call in flight at a time (hardware
+    finding #2).
 
 Stage 3 — Aggregator (code, no model)
     merges stage 0+1+2 into the final record; computes overall_score
@@ -138,7 +142,9 @@ photos(
   path TEXT PRIMARY KEY,
   file_hash TEXT,              -- for dedup / change detection
   cv_status TEXT,               -- pending | done
-  cv_metrics TEXT,               -- JSON: sharpness, exposure, noise, resolution flags
+  cv_metrics TEXT,               -- JSON: raw sharpness/exposure/noise/resolution values,
+                                  -- plus sharpness_score/exposure_score/noise_score (1-5,
+                                  -- bucketed via fixed thresholds — see Architecture)
   is_skippable TEXT,             -- screenshot | document | duplicate_of:<path> | unusable | null
                                   -- screenshot/duplicate_of/unusable set by Stage 0 (code);
                                   -- document set by Stage 1 (moondream tag match) — see Architecture
@@ -208,23 +214,63 @@ pipeline work? does idle-detection behave?):
 
 Local web page, read-only, backed directly by the SQLite table above.
 
-1. **Dashboard** — current status (idle & running / paused / waiting),
-   folder path, progress (stage-aware — e.g. "Stage 1: 142/380, Stage 2:
-   12/58"), scrolling activity log, stat tiles (total, keepers with
-   `overall_score` ≥4, flagged, average `overall_score`).
-2. **Gallery** — thumbnail grid, `overall_score` badge, category tag,
-   technical issue icons; filter/sort by `overall_score`, category,
-   flagged-only, date.
-3. **Detail** — full image, EXIF panel, per-dimension score breakdown,
-   written critique text.
+**Design reference:** `design_handoff_idle_photo_analyst/` (README.md +
+`Idle Photo Analyst.dc.html`) is a high-fidelity static prototype —
+colors, typography, spacing, and layout are final and should be recreated
+pixel-perfectly; only data-wiring is new work. Dark theme throughout
+(`#0D0F12` app background, `#16191E` surfaces, `#4FD1C5` accent), Geist /
+Geist Mono typography, 8px spacing scale — full token table in the
+handoff README. Persistent sidebar (Dashboard/Gallery nav) + content
+panel shell, both scrolling independently.
+
+1. **Dashboard** (default view) — status banner (idle & running / paused
+   (user active) / waiting for idle, colored status dot, pulsing only in
+   the running state), folder path, progress bar + label, four stat tiles
+   (Total Photos, Keepers = `overall_score` ≥ 4, Flagged for Review,
+   Average Score), scrolling activity log (newest first: timestamp,
+   filename, one-line result).
+   - The mockup's single progress bar assumes one linear count; the real
+     pipeline is stage-batched (Architecture), so this needs a stage-aware
+     progress readout (e.g. "Stage 1: 142/380 · Stage 2: 12/58") rather
+     than one bar — same visual slot, different underlying data.
+2. **Gallery** — thumbnail grid, `overall_score` badge (top-left, 1-5),
+   flag-icon chips (top-right), category pill + filename footer. Sort by
+   score/date, filter by category (**use the full 8-category taxonomy
+   from the FilteringCategorizationAgent prompt — Landscape, Architecture,
+   Urban, People, Food, Cultural, Wildlife, Adventure** — the mockup's
+   6-item dropdown is illustrative sample data, not a constraint), and a
+   flagged-only toggle.
+   - The mockup defines exactly three flag-chip icons: overexposed, blurry
+     (motion blur), noisy. A `low_resolution` flag (Stage 0 computes one)
+     has no corresponding gallery chip in this design — v1 decision:
+     low-resolution photos surface only in the Detail view's score
+     breakdown, not as a distinct gallery badge. Add a fourth chip icon
+     later if this turns out to matter in practice.
+3. **Detail** (opened from a gallery card) — large image (letterboxed,
+   `object-fit: contain` on black), right rail with filename/score/
+   category header, EXIF panel (Camera, Lens, ISO, Aperture, Shutter,
+   Focal Length, Date), a 7-row score breakdown (Sharpness, Exposure,
+   Noise, Composition, Framing, Lighting, Subject Interest — all on the
+   same 1-5 bar, per the `_score` normalization added in Data model), and
+   the critique paragraph from Stage 2.
+
+No delete/export actions anywhere — matches the read-only decision above.
 
 ## Tech stack
 
 Python via `uv` (per user's standing instruction — `uv run`/`uv add`, never
 pip/venv directly). SQLite for storage. Ollama's REST API for both models.
-launchd for scheduling the idle-gated invocation. Frontend: simple local
-web server reading the same SQLite file — exact framework choice deferred
-to the implementation plan.
+launchd for scheduling the idle-gated invocation.
+
+**Frontend: server-rendered HTML (FastAPI + Jinja2) + vanilla JS**, no
+build step. The mockup's own interactivity (view switching, gallery
+sort/filter) is already plain client-side DOM logic over an in-memory
+array — a full SPA framework and Node toolchain would be strictly more
+moving parts than this single-user, read-only, 3-view dashboard needs.
+Plain CSS custom properties carry the design tokens (colors/spacing/
+radius) from the handoff README directly. Live-updating pieces (progress,
+activity log) poll a small JSON endpoint on an interval; everything else
+is server-rendered from SQLite on page load.
 
 ## Risks carried into implementation
 

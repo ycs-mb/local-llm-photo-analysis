@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet data-dc-atomics>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box}
+body{margin:0}
+@keyframes idlePulse{0%,100%{opacity:1}50%{opacity:.35}}
+@media (prefers-reduced-motion: reduce){*{animation:none !important}}
+*:focus-visible{outline:2px solid #4FD1C5;outline-offset:2px}
+select,button{font-family:inherit}
+</style>
+</helmet>
+
+<div style="display:flex;min-height:100vh;background:#0D0F12;color:#E7E9EC;font-family:'Geist',Inter,system-ui,sans-serif">
+
+  <div style="width:{{ sidebarWidth }};flex:none;background:#16191E;border-right:1px solid #262B33;display:flex;flex-direction:column;padding:24px 14px;gap:28px;position:sticky;top:0;height:100vh">
+    <div style="display:flex;align-items:center;gap:10px;padding:0 6px;justify-content:{{ sidebarJustify }}">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="#4FD1C5" stroke-width="1.75" style="flex:none"><circle cx="12" cy="12" r="9"></circle><circle cx="12" cy="12" r="3.5"></circle></svg>
+      <sc-if value="{{ showLabels }}"><span style="font-size:14.5px;font-weight:600;color:#E7E9EC;white-space:nowrap">Idle Photo Analyst</span></sc-if>
+    </div>
+    <nav style="display:flex;flex-direction:column;gap:4px">
+      <button type="button" onClick="{{ goDashboard }}" aria-label="Dashboard" style="{{ navDashboardStyle }}" style-hover="background:#1E222A">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="flex:none"><rect x="3" y="3" width="8" height="8" rx="1.5"></rect><rect x="13" y="3" width="8" height="8" rx="1.5"></rect><rect x="3" y="13" width="8" height="8" rx="1.5"></rect><rect x="13" y="13" width="8" height="8" rx="1.5"></rect></svg>
+        <sc-if value="{{ showLabels }}"><span style="font-size:13.5px;font-weight:500">Dashboard</span></sc-if>
+      </button>
+      <button type="button" onClick="{{ goGallery }}" aria-label="Gallery" style="{{ navGalleryStyle }}" style-hover="background:#1E222A">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="flex:none"><rect x="3" y="4" width="18" height="16" rx="2"></rect><circle cx="8.5" cy="9.5" r="1.5"></circle><path d="M21 16l-5.5-5.5a1 1 0 0 0-1.4 0L5 19"></path></svg>
+        <sc-if value="{{ showLabels }}"><span style="font-size:13.5px;font-weight:500">Gallery</span></sc-if>
+      </button>
+    </nav>
+  </div>
+
+  <div style="flex:1;min-width:0;height:100vh;overflow-y:auto">
+
+    <sc-if value="{{ isDashboard }}" hint-placeholder-val="{{ true }}">
+    <div style="padding:32px;display:flex;flex-direction:column;gap:20px;max-width:1200px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:24px;background:#16191E;border:1px solid #262B33;border-radius:8px;padding:14px 18px;flex-wrap:wrap">
+        <div style="display:flex;align-items:center;gap:10px">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#656B76" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2-6 4 12 2-6h6"></path></svg>
+          <span style="{{ statusDotStyle }}"></span>
+          <span style="font-size:13.5px;color:#E7E9EC;font-weight:500">{{ status.label }}</span>
+        </div>
+        <div title="{{ folderPath }}" style="font-family:'Geist Mono','JetBrains Mono',monospace;font-size:12px;color:#9BA1AC;max-width:380px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ folderPath }}</div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <div style="display:flex;justify-content:space-between;align-items:baseline">
+          <span style="font-size:13px;color:#9BA1AC">{{ progressLabel }}</span>
+          <span style="font-family:'Geist Mono','JetBrains Mono',monospace;font-size:12px;color:#656B76;font-variant-numeric:tabular-nums">{{ progressPct }}</span>
+        </div>
+        <div style="height:8px;background:#0D0F12;border:1px solid #262B33;border-radius:999px;overflow:hidden">
+          <div style="height:100%;width:{{ progressPct }};background:#4FD1C5;border-radius:999px;transition:width 300ms ease-out"></div>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:16px">
+        <div style="background:#16191E;border:1px solid #262B33;border-radius:8px;padding:16px;display:flex;flex-direction:column;gap:10px">
+          <div style="display:flex;align-items:center;justify-content:space-between"><span style="font-size:12px;color:#9BA1AC">Total Photos</span><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#656B76" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9 5-9 5-9-5 9-5z"></path><path d="M3 13l9 5 9-5"></path></svg></div>
+          <span style="font-family:'Geist Mono','JetBrains Mono',monospace;font-size:28px;font-weight:600;color:#E7E9EC;font-variant-numeric:tabular-nums">{{ statTotal }}</span>
+        </div>
+        <div style="background:#16191E;border:1px solid #262B33;border-radius:8px;padding:16px;display:flex;flex-direction:column;gap:10px">
+          <div style="display:flex;align-items:center;justify-content:space-between"><span style="font-size:12px;color:#9BA1AC">Keepers</span><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#34D399" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M8.5 12.5l2.5 2.5 5-5"></path></svg></div>
+          <span style="font-family:'Geist Mono','JetBrains Mono',monospace;font-size:28px;font-weight:600;color:#34D399;font-variant-numeric:tabular-nums">{{ statKeepers }}</span>
+        </div>
+        <div style="background:#16191E;border:1px solid #262B33;border-radius:8px;padding:16px;display:flex;flex-direction:column;gap:10px">
+          <div style="display:flex;align-items:center;justify-content:space-between"><span style="font-size:12px;color:#9BA1AC">Flagged for Review</span><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#F5A623" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9 16H3l9-16z"></path><path d="M12 10v4"></path><circle cx="12" cy="17.2" r=".4" fill="#F5A623"></circle></svg></div>
+          <span style="font-family:'Geist Mono','JetBrains Mono',monospace;font-size:28px;font-weight:600;color:#F5A623;font-variant-numeric:tabular-nums">{{ statFlagged }}</span>
+        </div>
+        <div style="background:#16191E;border:1px solid #262B33;border-radius:8px;padding:16px;display:flex;flex-direction:column;gap:10px">
+          <div style="display:flex;align-items:center;justify-content:space-between"><span style="font-size:12px;color:#9BA1AC">Average Score</span><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#4FD1C5" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.6 5.6 6.1.6-4.6 4.1 1.3 6-5.4-3.2-5.4 3.2 1.3-6-4.6-4.1 6.1-.6L12 3z"></path></svg></div>
+          <span style="font-family:'Geist Mono','JetBrains Mono',monospace;font-size:28px;font-weight:600;color:#4FD1C5;font-variant-numeric:tabular-nums">{{ statAvg }}</span>
+        </div>
+      </div>
+
+      <div style="background:#16191E;border:1px solid #262B33;border-radius:8px;padding:16px;display:flex;flex-direction:column;gap:10px">
+        <div style="display:flex;align-items:center;justify-content:space-between">
+          <span style="font-size:13px;font-weight:600;color:#E7E9EC">Activity Log</span>
+          <span style="font-size:11px;color:#656B76">Newest first</span>
+        </div>
+        <div style="overflow-y:auto;max-height:520px;display:flex;flex-direction:column">
+          <sc-for list="{{ logEntries }}" as="entry" hint-placeholder-count="8">
+            <div style="display:flex;gap:14px;padding:6px 0;border-bottom:1px solid #1E222A;font-family:'Geist Mono','JetBrains Mono',monospace;font-size:12.5px">
+              <span style="color:#656B76;flex:none;width:64px">{{ entry.time }}</span>
+              <span style="color:#E7E9EC;flex:none;width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ entry.file }}</span>
+              <span style="color:#9BA1AC">{{ entry.result }}</span>
+            </div>
+          </sc-for>
+        </div>
+      </div>
+    </div>
+    </sc-if>
+
+    <sc-if value="{{ isGallery }}">
+    <div style="padding:32px;display:flex;flex-direction:column;gap:20px">
+      <div style="position:sticky;top:0;background:#0D0F12;z-index:10;padding-bottom:16px;display:flex;align-items:center;gap:12px;border-bottom:1px solid #262B33;flex-wrap:wrap">
+        <select onChange="{{ setSortBy }}" value="{{ sortBy }}" style="background:#16191E;border:1px solid #262B33;color:#E7E9EC;padding:7px 10px;border-radius:6px;font-size:13px;cursor:pointer">
+          <option value="score">Sort: Score</option>
+          <option value="date">Sort: Date</option>
+        </select>
+        <select onChange="{{ setCategory }}" value="{{ category }}" style="background:#16191E;border:1px solid #262B33;color:#E7E9EC;padding:7px 10px;border-radius:6px;font-size:13px;cursor:pointer">
+          <sc-for list="{{ categories }}" as="cat" hint-placeholder-count="7"><option value="{{ cat }}">{{ cat }}</option></sc-for>
+        </select>
+        <button type="button" onClick="{{ toggleFlagged }}" aria-pressed="{{ flaggedOnly }}" style="{{ flaggedToggleStyle }}">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9 16H3l9-16z"></path><path d="M12 10v4"></path><circle cx="12" cy="17.2" r=".4" fill="currentColor"></circle></svg>
+          Flagged only
+        </button>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:16px">
+        <sc-for list="{{ galleryPhotos }}" as="photo" hint-placeholder-count="8">
+          <div onClick="{{ photo.openFn }}" style="background:#16191E;border:1px solid #262B33;border-radius:8px;overflow:hidden;cursor:pointer;transition:background 150ms ease-out" style-hover="background:#1E222A">
+            <div style="position:relative;aspect-ratio:4/3;background:#1E222A;display:flex;align-items:center;justify-content:center">
+              <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="#656B76" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"></rect><circle cx="8.5" cy="9.5" r="1.5"></circle><path d="M21 16l-5.5-5.5a1 1 0 0 0-1.4 0L5 19"></path></svg>
+              <span style="position:absolute;top:8px;left:8px;background:#4FD1C5;color:#03312e;font-size:12px;font-weight:700;padding:2px 7px;border-radius:4px;font-family:'Geist Mono','JetBrains Mono',monospace">{{ photo.score }}</span>
+              <div style="position:absolute;top:8px;right:8px;display:flex;gap:4px">
+                <sc-if value="{{ photo.flags.overexposed }}"><span title="Overexposed" style="width:20px;height:20px;border-radius:4px;background:#0D0F12;display:flex;align-items:center;justify-content:center"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="#F0654F" stroke-width="1.75" stroke-linecap="round"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path></svg></span></sc-if>
+                <sc-if value="{{ photo.flags.blurry }}"><span title="Blurry" style="width:20px;height:20px;border-radius:4px;background:#0D0F12;display:flex;align-items:center;justify-content:center"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="#F0654F" stroke-width="1.75" stroke-linecap="round"><path d="M3 9c2-2 4-2 6 0s4 2 6 0 4-2 6 0"></path><path d="M3 15c2-2 4-2 6 0s4 2 6 0 4-2 6 0"></path></svg></span></sc-if>
+                <sc-if value="{{ photo.flags.noisy }}"><span title="Noisy" style="width:20px;height:20px;border-radius:4px;background:#0D0F12;display:flex;align-items:center;justify-content:center"><svg viewBox="0 0 24 24" width="12" height="12"><circle cx="6" cy="6" r=".8" fill="#F0654F"></circle><circle cx="12" cy="6" r=".8" fill="#F0654F"></circle><circle cx="18" cy="6" r=".8" fill="#F0654F"></circle><circle cx="6" cy="12" r=".8" fill="#F0654F"></circle><circle cx="18" cy="12" r=".8" fill="#F0654F"></circle><circle cx="6" cy="18" r=".8" fill="#F0654F"></circle><circle cx="12" cy="18" r=".8" fill="#F0654F"></circle><circle cx="18" cy="18" r=".8" fill="#F0654F"></circle><circle cx="12" cy="12" r=".8" fill="#F0654F"></circle></svg></span></sc-if>
+              </div>
+            </div>
+            <div style="padding:10px;display:flex;align-items:center;justify-content:space-between;gap:8px">
+              <span style="font-size:11px;color:#9BA1AC;background:#1E222A;padding:3px 8px;border-radius:999px;white-space:nowrap">{{ photo.category }}</span>
+              <span style="font-size:11px;color:#656B76;font-family:'Geist Mono','JetBrains Mono',monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ photo.file }}</span>
+            </div>
+          </div>
+        </sc-for>
+      </div>
+    </div>
+    </sc-if>
+
+    <sc-if value="{{ isDetail }}">
+    <div style="padding:32px;display:flex;flex-direction:column;gap:20px">
+      <button type="button" onClick="{{ goBackFn }}" style="display:flex;align-items:center;gap:8px;background:transparent;border:none;color:#9BA1AC;font-size:13px;cursor:pointer;padding:6px 0;width:fit-content" style-hover="color:#E7E9EC">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"></path><path d="M11 18l-6-6 6-6"></path></svg>
+        <span>Back to Gallery</span>
+      </button>
+      <div style="display:flex;gap:32px">
+        <div style="flex:1.6;background:#000;border-radius:8px;display:flex;align-items:center;justify-content:center;min-height:520px">
+          <svg viewBox="0 0 24 24" width="72" height="72" fill="none" stroke="#3a3f47" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"></rect><circle cx="8.5" cy="9.5" r="1.5"></circle><path d="M21 16l-5.5-5.5a1 1 0 0 0-1.4 0L5 19"></path></svg>
+        </div>
+        <div style="flex:none;width:340px;display:flex;flex-direction:column;gap:20px">
+          <div>
+            <div style="font-size:15px;font-weight:600;color:#E7E9EC">{{ selected.file }}</div>
+            <div style="display:flex;gap:8px;margin-top:8px;align-items:center">
+              <span style="background:#4FD1C5;color:#03312e;font-size:12px;font-weight:700;padding:2px 7px;border-radius:4px;font-family:'Geist Mono','JetBrains Mono',monospace">{{ selected.score }}</span>
+              <span style="font-size:11px;color:#9BA1AC;background:#1E222A;padding:3px 8px;border-radius:999px">{{ selected.category }}</span>
+            </div>
+          </div>
+          <div>
+            <div style="font-size:11px;font-weight:600;color:#9BA1AC;text-transform:uppercase;letter-spacing:.04em;margin-bottom:8px">EXIF</div>
+            <div style="display:flex;flex-direction:column;gap:6px;font-family:'Geist Mono','JetBrains Mono',monospace;font-size:12.5px">
+              <div style="display:flex;justify-content:space-between;border-bottom:1px solid #1E222A;padding-bottom:4px"><span style="color:#656B76">Camera</span><span style="color:#E7E9EC">{{ selected.camera }}</span></div>
+              <div style="display:flex;justify-content:space-between;border-bottom:1px solid #1E222A;padding-bottom:4px"><span style="color:#656B76">Lens</span><span style="color:#E7E9EC">{{ selected.lens }}</span></div>
+              <div style="display:flex;justify-content:space-between;border-bottom:1px solid #1E222A;padding-bottom:4px"><span style="color:#656B76">ISO</span><span style="color:#E7E9EC">{{ selected.iso }}</span></div>
+              <div style="display:flex;justify-content:space-between;border-bottom:1px solid #1E222A;padding-bottom:4px"><span style="color:#656B76">Aperture</span><span style="color:#E7E9EC">{{ selected.aperture }}</span></div>
+              <div style="display:flex;justify-content:space-between;border-bottom:1px solid #1E222A;padding-bottom:4px"><span style="color:#656B76">Shutter</span><span style="color:#E7E9EC">{{ selected.shutter }}</span></div>
+              <div style="display:flex;justify-content:space-between;border-bottom:1px solid #1E222A;padding-bottom:4px"><span style="color:#656B76">Focal Length</span><span style="color:#E7E9EC">{{ selected.focal }}</span></div>
+              <div style="display:flex;justify-content:space-between"><span style="color:#656B76">Date</span><span style="color:#E7E9EC">{{ selected.date }}</span></div>
+            </div>
+          </div>
+          <div>
+            <div style="font-size:11px;font-weight:600;color:#9BA1AC;text-transform:uppercase;letter-spacing:.04em;margin-bottom:8px">Score Breakdown</div>
+            <div style="display:flex;flex-direction:column;gap:8px">
+              <sc-for list="{{ scoreBars }}" as="bar" hint-placeholder-count="7">
+                <div style="display:flex;align-items:center;gap:8px">
+                  <span style="width:110px;flex:none;font-size:12px;color:#9BA1AC">{{ bar.label }}</span>
+                  <div style="flex:1;height:6px;background:#1E222A;border-radius:999px;overflow:hidden"><div style="height:100%;width:{{ bar.pct }};background:#4FD1C5;border-radius:999px"></div></div>
+                  <span style="width:16px;flex:none;font-family:'Geist Mono','JetBrains Mono',monospace;font-size:12px;color:#E7E9EC;text-align:right">{{ bar.value }}</span>
+                </div>
+              </sc-for>
+            </div>
+          </div>
+          <div>
+            <div style="font-size:11px;font-weight:600;color:#9BA1AC;text-transform:uppercase;letter-spacing:.04em;margin-bottom:8px">Critique</div>
+            <p style="font-size:13px;line-height:1.65;color:#9BA1AC;margin:0">{{ selected.critique }}</p>
+          </div>
+        </div>
+      </div>
+    </div>
+    </sc-if>
+
+  </div>
+</div>
+
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{
+  &quot;systemState&quot;: {&quot;editor&quot;:&quot;enum&quot;,&quot;default&quot;:&quot;idle&quot;,&quot;options&quot;:[&quot;idle&quot;,&quot;paused&quot;,&quot;waiting&quot;],&quot;tsType&quot;:&quot;'idle'|'paused'|'waiting'&quot;,&quot;section&quot;:&quot;Behavior&quot;},
+  &quot;sidebarStyle&quot;: {&quot;editor&quot;:&quot;enum&quot;,&quot;default&quot;:&quot;labeled&quot;,&quot;options&quot;:[&quot;labeled&quot;,&quot;icons&quot;],&quot;tsType&quot;:&quot;'labeled'|'icons'&quot;,&quot;section&quot;:&quot;Behavior&quot;}
+}">
+const CATEGORIES = ['All','Landscape','Architecture','People','Food','Wildlife','Urban'];
+
+const PHOTOS = [
+  {id:1,file:'IMG_4021.jpg',category:'Landscape',score:4,time:'02:14am',date:'Aug 6, 2026',camera:'Fujifilm X-T5',lens:'16-55mm f/2.8',iso:200,aperture:'f/8',shutter:'1/250',focal:'24mm',flags:{overexposed:false,blurry:false,noisy:false},scores:{sharpness:4,exposure:4,noise:5,composition:4,framing:4,lighting:4,subject:4},critique:'Strong compositional balance with clean horizon placement. Slight softness in the far right corner but overall a keeper.'},
+  {id:2,file:'IMG_4020.jpg',category:'People',score:2,time:'02:13am',date:'Aug 6, 2026',camera:'Sony A7 IV',lens:'85mm f/1.4',iso:800,aperture:'f/1.8',shutter:'1/125',focal:'85mm',flags:{overexposed:false,blurry:true,noisy:false},scores:{sharpness:2,exposure:3,noise:3,composition:3,framing:3,lighting:3,subject:4},critique:'Subject is well-lit but motion blur on the hands softens the shot. Worth a second look rather than deleting.'},
+  {id:3,file:'IMG_4019.jpg',category:'Urban',score:5,time:'02:12am',date:'Aug 6, 2026',camera:'Fujifilm X-T5',lens:'35mm f/1.4',iso:100,aperture:'f/5.6',shutter:'1/500',focal:'35mm',flags:{overexposed:false,blurry:false,noisy:false},scores:{sharpness:5,exposure:5,noise:5,composition:5,framing:4,lighting:5,subject:5},critique:'Excellent street composition, sharp throughout with well-balanced exposure. One of the strongest frames in this batch.'},
+  {id:4,file:'IMG_4018.jpg',category:'Architecture',score:3,time:'02:11am',date:'Aug 6, 2026',camera:'Canon R6',lens:'24-70mm f/4',iso:3200,aperture:'f/4',shutter:'1/60',focal:'50mm',flags:{overexposed:false,blurry:false,noisy:true},scores:{sharpness:3,exposure:3,noise:2,composition:4,framing:3,lighting:3,subject:3},critique:'Interesting geometric lines, but high-ISO grain is visible in the shadow areas.'},
+  {id:5,file:'IMG_4017.jpg',category:'Food',score:4,time:'02:10am',date:'Aug 6, 2026',camera:'Sony A7 IV',lens:'50mm macro',iso:400,aperture:'f/2.8',shutter:'1/160',focal:'50mm',flags:{overexposed:false,blurry:false,noisy:false},scores:{sharpness:4,exposure:4,noise:4,composition:4,framing:5,lighting:4,subject:4},critique:'Clean framing and appetizing color balance. Background is slightly busy.'},
+  {id:6,file:'IMG_4016.jpg',category:'Landscape',score:1,time:'02:09am',date:'Aug 6, 2026',camera:'Fujifilm X-T5',lens:'16-55mm f/2.8',iso:100,aperture:'f/11',shutter:'1/1000',focal:'16mm',flags:{overexposed:true,blurry:false,noisy:false},scores:{sharpness:3,exposure:1,noise:4,composition:3,framing:3,lighting:1,subject:2},critique:'Sky is heavily overexposed, losing detail in the clouds. Recommend reshoot at lower exposure.'},
+  {id:7,file:'IMG_4015.jpg',category:'Wildlife',score:4,time:'02:08am',date:'Aug 6, 2026',camera:'Sony A7 IV',lens:'400mm f/5.6',iso:800,aperture:'f/5.6',shutter:'1/2000',focal:'400mm',flags:{overexposed:false,blurry:false,noisy:false},scores:{sharpness:5,exposure:4,noise:3,composition:4,framing:4,lighting:4,subject:5},critique:'Sharp eye focus with good subject separation. Minor noise in the shadow feathers.'},
+  {id:8,file:'IMG_4014.jpg',category:'People',score:5,time:'02:07am',date:'Aug 6, 2026',camera:'Canon R6',lens:'85mm f/1.2',iso:200,aperture:'f/2',shutter:'1/320',focal:'85mm',flags:{overexposed:false,blurry:false,noisy:false},scores:{sharpness:5,exposure:5,noise:5,composition:5,framing:5,lighting:5,subject:5},critique:'Genuine expression, soft natural light, and clean background separation. A standout keeper.'},
+  {id:9,file:'IMG_4013.jpg',category:'Urban',score:2,time:'02:06am',date:'Aug 6, 2026',camera:'Fujifilm X-T5',lens:'23mm f/2',iso:6400,aperture:'f/2.8',shutter:'1/30',focal:'23mm',flags:{overexposed:false,blurry:true,noisy:true},scores:{sharpness:2,exposure:3,noise:1,composition:3,framing:3,lighting:2,subject:3},critique:'Low-light handheld shot with visible motion blur and heavy noise. Only usable at small size.'},
+  {id:10,file:'IMG_4012.jpg',category:'Architecture',score:4,time:'02:05am',date:'Aug 6, 2026',camera:'Sony A7 IV',lens:'16-35mm f/4',iso:100,aperture:'f/8',shutter:'1/250',focal:'16mm',flags:{overexposed:false,blurry:false,noisy:false},scores:{sharpness:4,exposure:4,noise:5,composition:5,framing:4,lighting:4,subject:3},critique:'Strong leading lines and symmetry. Consistent exposure throughout the frame.'},
+  {id:11,file:'IMG_4011.jpg',category:'Food',score:3,time:'02:04am',date:'Aug 6, 2026',camera:'Canon R6',lens:'100mm macro',iso:400,aperture:'f/4',shutter:'1/125',focal:'100mm',flags:{overexposed:false,blurry:false,noisy:false},scores:{sharpness:3,exposure:3,noise:4,composition:3,framing:3,lighting:3,subject:3},critique:'Adequate but unremarkable framing. Lighting is a touch flat.'},
+  {id:12,file:'IMG_4010.jpg',category:'Landscape',score:5,time:'02:03am',date:'Aug 6, 2026',camera:'Fujifilm X-T5',lens:'10-24mm f/4',iso:100,aperture:'f/11',shutter:'1/125',focal:'12mm',flags:{overexposed:false,blurry:false,noisy:false},scores:{sharpness:5,exposure:5,noise:5,composition:5,framing:5,lighting:5,subject:4},critique:'Golden-hour light with excellent dynamic range retention. Tripod-sharp throughout.'},
+  {id:13,file:'IMG_4009.jpg',category:'Wildlife',score:2,time:'02:02am',date:'Aug 6, 2026',camera:'Sony A7 IV',lens:'600mm f/6.3',iso:1600,aperture:'f/6.3',shutter:'1/500',focal:'600mm',flags:{overexposed:false,blurry:true,noisy:false},scores:{sharpness:2,exposure:3,noise:3,composition:3,framing:2,lighting:3,subject:3},critique:'Subject is soft due to autofocus hunting on a moving target.'},
+  {id:14,file:'IMG_4008.jpg',category:'People',score:4,time:'02:01am',date:'Aug 6, 2026',camera:'Canon R6',lens:'50mm f/1.8',iso:200,aperture:'f/1.8',shutter:'1/200',focal:'50mm',flags:{overexposed:false,blurry:false,noisy:false},scores:{sharpness:4,exposure:4,noise:5,composition:4,framing:4,lighting:4,subject:4},critique:'Relaxed candid moment with pleasing shallow depth of field.'},
+  {id:15,file:'IMG_4007.jpg',category:'Urban',score:3,time:'02:00am',date:'Aug 6, 2026',camera:'Fujifilm X-T5',lens:'18mm f/1.4',iso:100,aperture:'f/8',shutter:'1/1000',focal:'18mm',flags:{overexposed:true,blurry:false,noisy:false},scores:{sharpness:4,exposure:2,noise:4,composition:3,framing:3,lighting:2,subject:3},critique:'Sky is blown out in the upper third; foreground is exposed well.'},
+  {id:16,file:'IMG_4006.jpg',category:'Food',score:5,time:'01:59am',date:'Aug 6, 2026',camera:'Sony A7 IV',lens:'90mm macro',iso:200,aperture:'f/4',shutter:'1/160',focal:'90mm',flags:{overexposed:false,blurry:false,noisy:false},scores:{sharpness:5,exposure:5,noise:5,composition:4,framing:5,lighting:5,subject:5},critique:'Precise macro focus and warm, appetizing color grading.'},
+  {id:17,file:'IMG_4005.jpg',category:'Architecture',score:1,time:'01:58am',date:'Aug 6, 2026',camera:'Canon R6',lens:'24mm f/1.4',iso:6400,aperture:'f/4',shutter:'1/15',focal:'24mm',flags:{overexposed:false,blurry:true,noisy:true},scores:{sharpness:1,exposure:2,noise:1,composition:3,framing:2,lighting:2,subject:2},critique:'Handheld low-light shot, too soft and noisy to be usable.'},
+  {id:18,file:'IMG_4004.jpg',category:'Landscape',score:4,time:'01:57am',date:'Aug 6, 2026',camera:'Fujifilm X-T5',lens:'55-200mm f/3.5',iso:100,aperture:'f/8',shutter:'1/500',focal:'135mm',flags:{overexposed:false,blurry:false,noisy:false},scores:{sharpness:4,exposure:4,noise:5,composition:4,framing:4,lighting:4,subject:4},critique:'Compressed telephoto perspective with clean layering of the ridgelines.'},
+  {id:19,file:'IMG_4003.jpg',category:'Wildlife',score:3,time:'01:56am',date:'Aug 6, 2026',camera:'Sony A7 IV',lens:'300mm f/4',iso:3200,aperture:'f/5.6',shutter:'1/1000',focal:'300mm',flags:{overexposed:false,blurry:false,noisy:true},scores:{sharpness:4,exposure:3,noise:2,composition:3,framing:3,lighting:3,subject:4},critique:'Good action timing, but high-ISO grain reduces fine detail.'},
+  {id:20,file:'IMG_4002.jpg',category:'People',score:5,time:'01:55am',date:'Aug 6, 2026',camera:'Canon R6',lens:'35mm f/2',iso:400,aperture:'f/2',shutter:'1/250',focal:'35mm',flags:{overexposed:false,blurry:false,noisy:false},scores:{sharpness:5,exposure:5,noise:4,composition:5,framing:5,lighting:5,subject:5},critique:'Environmental portrait with excellent storytelling context and tack-sharp focus.'}
+];
+
+const STATUS_MAP = {
+  idle: {label:'Idle & running', color:'#4FD1C5', pulse:true},
+  paused: {label:'Paused (user active)', color:'#F5A623', pulse:false},
+  waiting: {label:'Waiting for idle', color:'#656B76', pulse:false}
+};
+
+class Component extends DCLogic {
+  state = {view:'dashboard', selectedId:PHOTOS[0].id, sortBy:'score', category:'All', flaggedOnly:false};
+
+  goDashboard = () => this.setState({view:'dashboard'});
+  goGallery = () => this.setState({view:'gallery'});
+  openDetail = (id) => this.setState({view:'detail', selectedId:id});
+  goBack = () => this.setState({view:'gallery'});
+  setSortBy = (e) => this.setState({sortBy:e.target.value});
+  setCategory = (e) => this.setState({category:e.target.value});
+  toggleFlagged = () => this.setState((s) => ({flaggedOnly:!s.flaggedOnly}));
+
+  renderVals() {
+    const {view, selectedId, sortBy, category, flaggedOnly} = this.state;
+    const systemState = this.props.systemState ?? 'idle';
+    const sidebarStyle = this.props.sidebarStyle ?? 'labeled';
+    const labeled = sidebarStyle === 'labeled';
+    const status = STATUS_MAP[systemState];
+
+    let list = PHOTOS.filter((p) => category === 'All' || p.category === category);
+    if (flaggedOnly) list = list.filter((p) => p.flags.overexposed || p.flags.blurry || p.flags.noisy);
+    list = [...list].sort((a, b) => (sortBy === 'score' ? b.score - a.score : b.id - a.id));
+    const galleryPhotos = list.map((p) => ({...p, openFn: () => this.openDetail(p.id)}));
+
+    const selected = PHOTOS.find((p) => p.id === selectedId) || PHOTOS[0];
+    const scoreBars = [
+      {label:'Sharpness', value:selected.scores.sharpness},
+      {label:'Exposure', value:selected.scores.exposure},
+      {label:'Noise', value:selected.scores.noise},
+      {label:'Composition', value:selected.scores.composition},
+      {label:'Framing', value:selected.scores.framing},
+      {label:'Lighting', value:selected.scores.lighting},
+      {label:'Subject Interest', value:selected.scores.subject}
+    ].map((b) => ({...b, pct: (b.value / 5 * 100) + '%'}));
+
+    const logEntries = PHOTOS.map((p) => {
+      let result;
+      if (p.flags.overexposed) result = `→ ${p.score}/5, overexposed`;
+      else if (p.flags.blurry) result = `→ ${p.score}/5, blurry`;
+      else if (p.flags.noisy) result = `→ ${p.score}/5, noisy`;
+      else result = `→ ${p.score}/5, ${p.category}`;
+      return {id:p.id, time:p.time, file:p.file, result};
+    });
+
+    const activeNavStyle = (active) => `display:flex;align-items:center;gap:${labeled ? '10px' : '0'};justify-content:${labeled ? 'flex-start' : 'center'};padding:${labeled ? '9px 12px' : '10px'};border-radius:6px;background:${active ? '#1E222A' : 'transparent'};color:${active ? '#4FD1C5' : '#9BA1AC'};cursor:pointer;border:none;width:100%;transition:background 150ms ease-out,color 150ms ease-out`;
+
+    return {
+      isDashboard: view === 'dashboard',
+      isGallery: view === 'gallery',
+      isDetail: view === 'detail',
+      goDashboard: this.goDashboard,
+      goGallery: this.goGallery,
+      goBackFn: this.goBack,
+      navDashboardStyle: activeNavStyle(view === 'dashboard'),
+      navGalleryStyle: activeNavStyle(view === 'gallery' || view === 'detail'),
+      sidebarWidth: labeled ? '220px' : '72px',
+      sidebarJustify: labeled ? 'flex-start' : 'center',
+      showLabels: labeled,
+      status,
+      statusDotStyle: `width:8px;height:8px;border-radius:50%;background:${status.color};flex:none;${status.pulse ? 'animation:idlePulse 2s ease-in-out infinite' : ''}`,
+      folderPath: '/Users/mac/Pictures/Inbox/2026-08-06_import',
+      progressLabel: '142 / 380 photos analyzed',
+      progressPct: Math.round(142 / 380 * 100) + '%',
+      statTotal: 380, statKeepers: 96, statFlagged: 34, statAvg: '3.6',
+      logEntries,
+      categories: CATEGORIES,
+      sortBy, category, flaggedOnly,
+      setSortBy: this.setSortBy, setCategory: this.setCategory, toggleFlagged: this.toggleFlagged,
+      flaggedToggleStyle: `display:flex;align-items:center;gap:6px;padding:7px 12px;border-radius:6px;border:1px solid ${flaggedOnly ? '#4FD1C5' : '#262B33'};background:${flaggedOnly ? 'rgba(79,209,197,0.12)' : '#16191E'};color:${flaggedOnly ? '#4FD1C5' : '#9BA1AC'};font-size:13px;cursor:pointer;transition:all 150ms ease-out`,
+      galleryPhotos,
+      selected,
+      scoreBars
+    };
+  }
+}
+</script>
+</body>
+</html>
