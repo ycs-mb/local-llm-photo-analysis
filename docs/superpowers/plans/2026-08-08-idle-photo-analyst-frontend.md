@@ -60,7 +60,7 @@ fixtures/
 ## Task 1: Project scaffolding
 
 **Files:**
-- Create: `webapp/__init__.py`
+- Create: `webapp/__init__.py` (empty file — the package just needs to exist)
 - Create: `webapp/config.py`
 - Modify: `pyproject.toml`
 
@@ -80,6 +80,25 @@ Run: `uv add --dev pytest httpx pillow` (httpx is FastAPI's TestClient
 transport; pillow is a dev dependency here — only `fixtures/seed_sample_db.py`,
 a dev tool, uses it. If the backend plan already added pillow as a
 regular dependency, `uv add --dev pillow` is a harmless no-op re-add.)
+
+**Then ensure pytest can see `webapp/` at all.** Verified empirically:
+`webapp/` is a plain directory, not a build target `uv init` knows about,
+so whether `uv run pytest tests/...` can `import webapp` depends entirely
+on how the `analyzer` package (created by whichever plan's session ran
+`uv init` first) happened to lay itself out — with `uv init --package`'s
+default src-layout left in place, `import webapp` fails from pytest with
+`ModuleNotFoundError` even though `uv run uvicorn webapp.app:app` and
+`uv run python -c "import webapp"` both work fine (they get cwd on
+`sys.path` through a different mechanism than pytest does). Don't rely on
+the backend plan's layout choice to save this — add it directly and
+idempotently:
+
+```toml
+[tool.pytest.ini_options]
+pythonpath = ["."]
+```
+Append to `pyproject.toml` if `[tool.pytest.ini_options]` isn't already
+present (harmless no-op if the backend session already added it).
 
 - [ ] **Step 2: Write the config module (env-var driven, per project convention — no hardcoded paths)**
 
@@ -249,8 +268,10 @@ import sqlite3
 import pytest
 from webapp import queries
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def conn():
+    # module-scoped: these tests only read the seeded DB, so reseeding
+    # once per file (not once per test) is enough and meaningfully faster
     subprocess.run(["uv", "run", "python", "fixtures/seed_sample_db.py"], check=True)
     c = sqlite3.connect("sample.db")
     c.row_factory = sqlite3.Row
@@ -938,7 +959,11 @@ git commit -m "feat: add Photo Detail view with unified 1-5 score breakdown"
 
 ## Definition of Done
 
-- All tests pass: `uv run pytest -v`
+- All tests pass: `uv run pytest -v` — and this actually collects and
+  imports `webapp` (confirm `[tool.pytest.ini_options]` with
+  `pythonpath = ["."]` is present in `pyproject.toml`; without it, tests
+  fail at collection with `ModuleNotFoundError: No module named 'webapp'`
+  regardless of whether the implementation is correct)
 - `uv run python fixtures/seed_sample_db.py` followed by running the dev
   server reproduces all three views with no backend code involved
 - The `/image` route's 403 test (Task 6) passes — this is a real security

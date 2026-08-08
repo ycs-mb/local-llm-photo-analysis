@@ -72,9 +72,52 @@ tests/
 - [ ] **Step 1: Initialize the project with uv**
 
 Run: `uv init --package --name analyzer .`
-Then: `uv add pillow requests numpy scipy` and `uv add --dev pytest`
+
+**Immediately flatten the layout** — `uv init --package` generates a
+src-layout (`src/analyzer/__init__.py`), but every file path in this
+plan (and the sibling frontend plan, which adds a flat `webapp/` package
+next to it) assumes `analyzer/` sits directly at the repo root. Verified
+empirically that hatchling auto-detects the flat layout fine with no
+further pyproject.toml changes needed:
+
+Run: `mv src/analyzer analyzer && rmdir src`
+
+Then: `uv add pillow requests numpy scipy pillow-heif` and `uv add --dev pytest`
 (numpy/scipy are used directly by `cv_metrics.py` and `skip_detection.py`
-in Task 4/5 — added explicitly here rather than arriving transitively)
+in Task 4/5; pillow-heif is required because `scan_folder` in Task 11
+includes `.heic` — the default format for recent iPhone photos, plausibly
+a large fraction of any real library on this Mac mini, and stock Pillow
+cannot decode it — added explicitly here rather than discovered later as
+a silent per-photo failure with no fixture ever catching it)
+
+Also ensure `pyproject.toml` has pytest configured to see the repo root
+on `sys.path` — needed for the sibling frontend plan's `webapp` package
+(which isn't a build target, just a directory) to be importable from
+`pytest`, verified empirically to fail without this regardless of which
+plan's session initializes the project first:
+
+```toml
+[tool.pytest.ini_options]
+pythonpath = ["."]
+```
+Append this to `pyproject.toml` if `[tool.pytest.ini_options]` isn't
+already present (harmless no-op if the frontend session already added it).
+
+- [ ] **Step 1b: Register the HEIC decoder**
+
+`uv init` left `analyzer/__init__.py` with a placeholder `main()` stub
+that nothing calls (Task 11 points `pyproject.toml`'s entry point directly
+at `analyzer.cli:main`, not `analyzer:main`) — replace its contents
+entirely:
+
+```python
+# analyzer/__init__.py
+import pillow_heif
+pillow_heif.register_heif_opener()  # makes PIL.Image.open() handle .heic —
+                                     # must run once before any real photo
+                                     # is opened; package-level import is
+                                     # the one place guaranteed to run first
+```
 
 - [ ] **Step 2: Generate a tiny test fixture image**
 
@@ -1376,7 +1419,9 @@ to be transient often enough to matter.
 
 - [ ] **Step 2: Wire the entry point**
 
-In `pyproject.toml`, add:
+`uv init` (Task 1) already wrote a `[project.scripts]` block pointing at
+the unused `analyzer:main` stub — **replace it** (TOML doesn't allow a
+duplicate `[project.scripts]` table, so don't just append a second one):
 ```toml
 [project.scripts]
 analyzer = "analyzer.cli:main"
@@ -1386,6 +1431,13 @@ Run: `uv sync`
 - [ ] **Step 3: Manual end-to-end run against a small real folder**
 
 Run: `mkdir -p /tmp/test_photos && cp tests/fixtures/tiny.jpg /tmp/test_photos/`
+
+Also copy in **one real photo with real camera EXIF (aperture/shutter/
+GPS)** — `tiny.jpg` has none, so it never exercises `_json_safe()`, and
+this exact bug class (works on the synthetic fixture, breaks on the
+first real photo) has already hit this plan once. Any JPEG straight off
+a phone or camera works.
+
 Run: `uv run analyzer now /tmp/test_photos`
 Expected: prints `[stage0]`, `[stage1]`, `[stage2]`, `[stage3]` lines for
 `tiny.jpg` with no exceptions. Inspect the result:
@@ -1424,6 +1476,16 @@ def run_watch(folder: str, poll_seconds: int = 300):
             print("[watch] not idle, skipping this tick")
         time.sleep(poll_seconds)
 ```
+
+**Explicit v1 decision, not an oversight:** `is_idle()` is checked once
+per tick, then `run_now()` processes the *entire* pending backlog with no
+idle recheck mid-batch — if the user sits back down mid-run, the current
+stage's batch still finishes rather than pausing immediately. Acceptable
+for v1 given Stage 2 calls are ~25-40s each (not minutes), so worst case
+is a short delay, not the machine staying busy for hours. A per-photo
+idle recheck inside `run_stage0`/`run_stage1`/`run_stage2`'s loops would
+close this gap if it turns out to matter in practice — note it as a
+known follow-up rather than silently discovering it later.
 
 Add to `main()`:
 ```python
@@ -1501,5 +1563,11 @@ git commit -m "feat: add --watch mode and launchd plist for idle-gated schedulin
 - After Stage 1 completes during a `--now` run, `ollama ps` briefly shows
   moondream gone before Stage 2's qwen3-vl entry appears — confirms the
   unload/verify step is actually being honored, not just present in code
+- A `.heic` file in the test folder processes without a `cv_status='failed'`
+  row — confirms `pillow-heif` registration in `analyzer/__init__.py` is
+  actually taking effect
+- `analyzer/` sits flat at the repo root (not `src/analyzer/`) and
+  `uv run analyzer now <folder>` works via the entry point, not just
+  `uv run python -m analyzer.cli`
 - `schema.sql` was not modified — if it needed to change, the frontend
   plan/agent needs to know before proceeding
