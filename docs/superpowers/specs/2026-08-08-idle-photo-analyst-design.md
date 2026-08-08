@@ -81,22 +81,33 @@ load/evict/reload thrashing (see hardware finding #2):
 
 ```
 Stage 0 — CV metrics (code, no model)
-    sharpness (Laplacian variance) / exposure (histogram clipping) /
-    noise / resolution check
+    sharpness (Laplacian variance) / exposure (histogram clipping) / noise
+    / resolution check
     + screenshot detection (dimensions match a known display resolution,
-      no camera-model EXIF)
+      no camera-model EXIF)              → sets is_skippable = screenshot
     + duplicate/near-duplicate detection (perceptual hash)
+                                          → sets is_skippable = duplicate_of:<path>
+    + hard-floor check on the metrics above (e.g. near-uniform blur,
+      fully blown highlights) — distinct from the softer "low_quality"
+      flag Stage 3 computes for photos worth showing but scoring poorly
+                                          → sets is_skippable = unusable
     → runs over the whole batch, no GPU involved, effectively free
 
     ↓ (all photos, all the time — cheap enough to not gate on idle)
 
-Stage 1 — moondream, batch
+Stage 1 — moondream, batch — runs ONLY on rows where Stage 0 left
+    is_skippable null (screenshots/duplicates/unusable shots never reach
+    the model — real throughput saved, not just a filtering nicety)
     caption + candidate subject/category tags (free text, fuzzy-matched
-    to taxonomy in code, per hardware finding #3)
+    to taxonomy in code, per hardware finding #3). If the caption/tags
+    match a small document/receipt keyword set, code sets
+    is_skippable = document here — this is why document detection can't
+    live in Stage 0: it requires semantic content understanding, not
+    pixel metrics.
     → unload (keep_alive:0), verify via `ollama ps` before Stage 2 starts
 
-Stage 2 — qwen3-vl, batch (only survivors of stage 0/1 — skip screenshots/
-    receipts/duplicates/obviously-broken shots)
+Stage 2 — qwen3-vl, batch — runs ONLY on rows where is_skippable is still
+    null after Stage 0 and Stage 1
     Aesthetic critique prompt (composition, framing, lighting, subject
     interest — the user's AestheticAssessmentAgent prompt), with EXIF
     (capture time, camera, ISO, aperture, focal length, GPS) injected into
@@ -104,9 +115,11 @@ Stage 2 — qwen3-vl, batch (only survivors of stage 0/1 — skip screenshots/
     one call in flight at a time (hardware finding #2).
 
 Stage 3 — Aggregator (code, no model)
-    merges stage 0+1+2 into the final record; computes filter flags
-    (missing_gps, low_quality, low_aesthetic, uncategorized, manual_review)
-    from thresholds — pure logic, no model call.
+    merges stage 0+1+2 into the final record; computes overall_score
+    (mean of the four aesthetic dimensions, 1-5 scale, matching the
+    source prompts' scoring) and filter flags (missing_gps, low_quality,
+    low_aesthetic, uncategorized, manual_review) from thresholds — pure
+    logic, no model call.
 ```
 
 Each stage processes its entire eligible batch before the next stage's
@@ -126,12 +139,17 @@ photos(
   file_hash TEXT,              -- for dedup / change detection
   cv_status TEXT,               -- pending | done
   cv_metrics TEXT,               -- JSON: sharpness, exposure, noise, resolution flags
-  is_skippable TEXT,             -- screenshot | receipt | duplicate_of:<path> | null
+  is_skippable TEXT,             -- screenshot | document | duplicate_of:<path> | unusable | null
+                                  -- screenshot/duplicate_of/unusable set by Stage 0 (code);
+                                  -- document set by Stage 1 (moondream tag match) — see Architecture
   triage_status TEXT,            -- pending | done | skipped
   moondream_caption TEXT,
   moondream_tags TEXT,           -- JSON array, free text
   deep_status TEXT,               -- pending | done | skipped
   aesthetic_scores TEXT,          -- JSON: composition/framing/lighting/subject_interest/notes
+                                  -- each dimension 1-5, matching the source prompts' scale
+  overall_score REAL,             -- mean of the four aesthetic_scores dimensions, 1-5 scale;
+                                  -- computed by Stage 3 — this is the frontend's "score badge"
   category TEXT,
   flags TEXT,                     -- JSON array: missing_gps, low_quality, etc.
   exif TEXT,                      -- JSON snapshot at time of processing
@@ -142,6 +160,12 @@ photos(
 This table is simultaneously: the processing ledger (drives what work is
 left), the dedup mechanism for a future watched folder (unprocessed paths
 are new arrivals), and the frontend's entire data source.
+
+The category taxonomy (Landscape/Architecture/People/Food/Wildlife/Urban/
+etc., from the user's FilteringCategorizationAgent prompt) that
+`moondream_tags` gets fuzzy-matched against is user-supplied and lives
+outside this document — treat it as a config input to Stage 1, not
+something this spec defines.
 
 ## Idle detection
 
@@ -186,10 +210,11 @@ Local web page, read-only, backed directly by the SQLite table above.
 
 1. **Dashboard** — current status (idle & running / paused / waiting),
    folder path, progress (stage-aware — e.g. "Stage 1: 142/380, Stage 2:
-   12/58"), scrolling activity log, stat tiles (total, keepers ≥4,
-   flagged, average score).
-2. **Gallery** — thumbnail grid, score badge, category tag, technical
-   issue icons; filter/sort by score, category, flagged-only, date.
+   12/58"), scrolling activity log, stat tiles (total, keepers with
+   `overall_score` ≥4, flagged, average `overall_score`).
+2. **Gallery** — thumbnail grid, `overall_score` badge, category tag,
+   technical issue icons; filter/sort by `overall_score`, category,
+   flagged-only, date.
 3. **Detail** — full image, EXIF panel, per-dimension score breakdown,
    written critique text.
 
