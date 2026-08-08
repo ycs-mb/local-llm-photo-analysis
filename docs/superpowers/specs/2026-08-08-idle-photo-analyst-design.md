@@ -121,9 +121,17 @@ Stage 2 — qwen3-vl, batch — runs ONLY on rows where is_skippable is still
 Stage 3 — Aggregator (code, no model)
     merges stage 0+1+2 into the final record; computes overall_score
     (mean of the four aesthetic dimensions, 1-5 scale, matching the
-    source prompts' scoring) and filter flags (missing_gps, low_quality,
-    low_aesthetic, uncategorized, manual_review) from thresholds — pure
-    logic, no model call.
+    source prompts' scoring) and the full `flags` array from thresholds
+    — pure logic, no model call. This array is the single source of
+    truth the frontend reads from (Gallery's flag chips are rendered
+    directly from it, not re-derived from cv_metrics at display time):
+      - `overexposed` / `blurry` / `noisy` — from Stage 0's raw exposure-
+        clipping / sharpness / noise checks (the three Gallery chip icons)
+      - `low_resolution` — from Stage 0's resolution check; has no
+        Gallery chip (Frontend decision below) but still counts toward
+        "Flagged for Review" and appears in the Detail view
+      - `missing_gps`, `low_quality` (composite of the above four),
+        `low_aesthetic`, `uncategorized`, `manual_review` — as before
 ```
 
 Each stage processes its entire eligible batch before the next stage's
@@ -157,11 +165,19 @@ photos(
   overall_score REAL,             -- mean of the four aesthetic_scores dimensions, 1-5 scale;
                                   -- computed by Stage 3 — this is the frontend's "score badge"
   category TEXT,
-  flags TEXT,                     -- JSON array: missing_gps, low_quality, etc.
+  flags TEXT,                     -- JSON array, values: overexposed, blurry, noisy,
+                                  -- low_resolution, missing_gps, low_quality,
+                                  -- low_aesthetic, uncategorized, manual_review
+                                  -- (full derivation rules in Architecture, Stage 3)
   exif TEXT,                      -- JSON snapshot at time of processing
   updated_at TEXT
 )
 ```
+
+`triage_status`/`deep_status` are set directly to `skipped` (not run at
+all) whenever `is_skippable` was already set by an earlier stage —
+Stage 1 never calls moondream on a Stage-0 skip, Stage 2 never calls
+qwen3-vl on any skip from Stage 0 or Stage 1.
 
 This table is simultaneously: the processing ledger (drives what work is
 left), the dedup mechanism for a future watched folder (unprocessed paths
@@ -255,6 +271,24 @@ panel shell, both scrolling independently.
    the critique paragraph from Stage 2.
 
 No delete/export actions anywhere — matches the read-only decision above.
+
+**Skipped rows (`is_skippable` set) and the frontend:** the mockup has no
+card state for a photo with no score/category/caption, so v1 doesn't
+invent one — **skipped rows never appear in the Gallery grid at all.**
+They still exist in SQLite and count toward pipeline progress. Stat-tile
+semantics, made explicit because the mockup's sample data can't show
+this distinction:
+- **Total Photos** — every row in the table, including skips.
+- **Average Score** / **Keepers (≥4)** — computed only over rows with a
+  non-null `overall_score` (i.e. rows that reached Stage 2); skips are
+  excluded, not counted as zero.
+- **Flagged for Review** — count of rows with a non-empty `flags` array.
+  Independent of `is_skippable`: skips aren't "flagged," they were
+  automatically triaged out and need no human attention.
+
+**EXIF panel omits GPS** intentionally — GPS is captured and used for the
+`missing_gps` flag, but isn't shown as a Detail-view row, matching the
+mockup's field list exactly.
 
 ## Tech stack
 
