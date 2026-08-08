@@ -66,8 +66,20 @@ fixtures/
 
 - [ ] **Step 1: Add dependencies**
 
-Run: `uv add fastapi jinja2 uvicorn`
-Run: `uv add --dev pytest httpx` (httpx is FastAPI's TestClient transport)
+This repo may or may not already have a `pyproject.toml` depending on
+whether the backend plan's Task 1 has run yet — the two plans are meant
+to be executable in either order / in parallel sessions. Check first:
+
+Run: `test -f pyproject.toml && echo exists || uv init --package --name analyzer .`
+
+(Use the *same* init command the backend plan uses, so both plans
+converge on one project regardless of which runs first.)
+
+Then: `uv add fastapi jinja2 uvicorn`
+Run: `uv add --dev pytest httpx pillow` (httpx is FastAPI's TestClient
+transport; pillow is a dev dependency here — only `fixtures/seed_sample_db.py`,
+a dev tool, uses it. If the backend plan already added pillow as a
+regular dependency, `uv add --dev pillow` is a harmless no-op re-add.)
 
 - [ ] **Step 2: Write the config module (env-var driven, per project convention — no hardcoded paths)**
 
@@ -260,6 +272,11 @@ def test_get_gallery_photos_excludes_skipped_rows(conn):
     assert not any("screenshot" in p or "receipt" in p for p in paths)
     assert len(photos) == 5
 
+def test_get_gallery_photos_includes_capture_datetime_for_date_sort(conn):
+    photos = queries.get_gallery_photos(conn)
+    assert all("capture_datetime" in p for p in photos)
+    assert any(p["capture_datetime"] for p in photos)  # sample rows all have EXIF dates
+
 def test_get_gallery_photos_filter_by_category(conn):
     photos = queries.get_gallery_photos(conn, category="Wildlife")
     assert len(photos) == 1
@@ -360,7 +377,7 @@ def get_recent_activity(conn: sqlite3.Connection, limit: int = 50) -> list[dict]
 - [ ] **Step 4: Run to verify pass**
 
 Run: `uv run pytest tests/test_queries.py -v`
-Expected: 6 passed
+Expected: 7 passed
 
 - [ ] **Step 5: Commit**
 
@@ -720,7 +737,7 @@ def test_photo_detail_404s_for_unknown_path(client):
 - [ ] **Step 2: Run to verify failure**
 
 Run: `uv run pytest tests/test_app.py -v`
-Expected: FAIL on the 3 new tests
+Expected: FAIL on the 5 new tests
 
 - [ ] **Step 3: Implement the Gallery route and the guarded image route**
 

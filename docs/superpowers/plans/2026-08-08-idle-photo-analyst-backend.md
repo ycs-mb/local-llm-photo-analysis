@@ -449,6 +449,7 @@ git commit -m "feat: add Stage 0 CV metrics (sharpness/exposure/noise/resolution
 
 ```python
 # tests/test_skip_detection.py
+from pathlib import Path
 from PIL import Image
 from analyzer import skip_detection
 
@@ -478,15 +479,12 @@ def test_perceptual_hash_differs_for_different_images(tmp_path):
     h2 = skip_detection.perceptual_hash(p2)
     assert skip_detection.hamming_distance(h1, h2) > 10
 
-def test_hash_str_roundtrip_preserves_hamming_distance():
-    from PIL import Image as I
-    import tempfile, os
-    with tempfile.TemporaryDirectory() as d:
-        p = Path(d) / "a.jpg"
-        I.new("RGB", (400, 300), (10, 20, 30)).save(p)
-        h = skip_detection.perceptual_hash(p)
-        s = skip_detection.hash_to_str(h)
-        assert skip_detection.hamming_distance(h, skip_detection.hash_from_str(s)) == 0
+def test_hash_str_roundtrip_preserves_hamming_distance(tmp_path):
+    p = tmp_path / "a.jpg"
+    Image.new("RGB", (400, 300), (10, 20, 30)).save(p)
+    h = skip_detection.perceptual_hash(p)
+    s = skip_detection.hash_to_str(h)
+    assert skip_detection.hamming_distance(h, skip_detection.hash_from_str(s)) == 0
 ```
 
 - [ ] **Step 2: Run to verify failure**
@@ -1147,12 +1145,30 @@ from analyzer.config import DB_PATH
 def _file_hash(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()[:65536]).hexdigest()
 
+def _json_safe(value):
+    """Pillow returns EXIF numeric fields (FNumber, ExposureTime,
+    FocalLength, and everything inside GPSInfo) as IFDRational, which
+    json.dumps cannot serialize. Real photos hit this on essentially
+    every field; the synthetic tests/fixtures/tiny.jpg has no EXIF at
+    all, so this bug is invisible to every test/manual-check in this
+    plan unless sanitized here, at the source."""
+    from PIL.TiffImagePlugin import IFDRational
+    if isinstance(value, IFDRational):
+        return float(value)
+    if isinstance(value, bytes):
+        return value.hex()
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    return value
+
 def _read_exif(path: Path) -> dict:
     try:
         img = Image.open(path)
         raw = img._getexif() or {}
         tags = {ExifTags.TAGS.get(k, k): v for k, v in raw.items()}
-        return {
+        exif = {
             "camera_model": tags.get("Model"),
             "lens": tags.get("LensModel"),
             "iso": tags.get("ISOSpeedRatings"),
@@ -1162,6 +1178,7 @@ def _read_exif(path: Path) -> dict:
             "capture_datetime": tags.get("DateTimeOriginal"),
             "gps": tags.get("GPSInfo"),
         }
+        return _json_safe(exif)
     except Exception:
         return {}
 
@@ -1280,14 +1297,19 @@ def run_stage3(conn):
         "SELECT * FROM photos WHERE deep_status = 'done' AND overall_score IS NULL"
     ).fetchall()
     for row in rows:
-        scores = json.loads(row["aesthetic_scores"])
-        overall = aggregator.overall_score(scores)
-        cv = json.loads(row["cv_metrics"])
-        exif = json.loads(row["exif"] or "{}")
-        flags = aggregator.compute_flags(
-            cv_metrics=cv, has_gps=bool(exif.get("gps")),
-            category=row["category"], overall=overall,
-        )
+        try:
+            scores = json.loads(row["aesthetic_scores"])
+            overall = aggregator.overall_score(scores)
+            cv = json.loads(row["cv_metrics"])
+            exif = json.loads(row["exif"] or "{}")
+            flags = aggregator.compute_flags(
+                cv_metrics=cv, has_gps=bool(exif.get("gps")),
+                category=row["category"], overall=overall,
+            )
+        except Exception as e:
+            _log_activity(conn, row["path"], f"stage3 failed: {e}")
+            print(f"[stage3] {row['path']} FAILED: {e}")
+            continue
         conn.execute(
             "UPDATE photos SET overall_score=?, flags=? WHERE path=?",
             (overall, json.dumps(flags), row["path"]),
